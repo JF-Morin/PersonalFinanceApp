@@ -32,9 +32,9 @@ pub trait BankParser: Send + Sync {
     fn prefers_positioned(&self) -> bool {
         false
     }
-    /// Extract (opening_balance, closing_balance) from the statement text.
+    /// Extract (opening_balance, closing_balance) in cents from the statement text.
     /// Returns None if the lines cannot be found — validation is skipped in that case.
-    fn extract_balances(&self, text: &str) -> Option<(f64, f64)> {
+    fn extract_balances(&self, text: &str) -> Option<(i64, i64)> {
         extract_statement_balances(text)
     }
 }
@@ -44,16 +44,18 @@ pub trait BankParser: Send + Sync {
 ///   "SOLDE CREDITEUR AU 26.12.2025       3 930,65"
 ///   "SOLDE CREDITEUR AU 30/04/2026       11.171,17"
 ///   "Réf : 005 SOLDE CREDITEUR AU 01/06/2026       16.368,49"
-/// Returns the first balance as the opening balance and the last as the closing balance.
-pub fn extract_statement_balances(text: &str) -> Option<(f64, f64)> {
+/// Returns the first balance as the opening balance and the last as the closing balance,
+/// in cents.
+pub fn extract_statement_balances(text: &str) -> Option<(i64, i64)> {
     let re = Regex::new(
         r"(?i)SOLDE\s+(CR[EÉ]DITEUR|D[EÉ]BITEUR)\s+AU\s+[\d./]+\s+([\d\s.\x{00A0}]+,\d{2})",
     )
     .ok()?;
 
-    let mut balances: Vec<f64> = Vec::new();
+    let mut balances: Vec<i64> = Vec::new();
     for cap in re.captures_iter(text) {
-        let is_debit = cap[1].to_uppercase().contains("DEBITEUR");
+        // "DEBITEUR" or "DÉBITEUR" (the other choice of the regex is CRÉDITEUR).
+        let is_debit = cap[1].to_uppercase().starts_with('D');
         if let Some(amount) = parse_european_amount(cap[2].trim()) {
             balances.push(if is_debit { -amount } else { amount });
         }
@@ -73,40 +75,39 @@ pub fn extract_statement_balances(text: &str) -> Option<(f64, f64)> {
 }
 
 /// Validate that the sum of parsed transaction amounts matches the
-/// difference between the closing and opening balances.
+/// difference between the closing and opening balances (exactly, in cents).
 /// Returns Err if validation fails; Ok if it passes or balances are not found.
 fn validate_balance(
     bank: &str,
     transactions: &[ParsedTransaction],
-    start_bal: f64,
-    end_bal: f64,
+    start_bal: i64,
+    end_bal: i64,
 ) -> Result<()> {
-    // Summed in cents, so many small floats can't drift.
-    use crate::currency::{from_cents, to_cents};
-    let transaction_sum = from_cents(transactions.iter().map(|t| to_cents(t.amount)).sum());
-    let expected = from_cents(to_cents(end_bal) - to_cents(start_bal));
+    use crate::currency::format_cents;
+    let transaction_sum: i64 = transactions.iter().map(|t| t.amount_cents).sum();
+    let expected = end_bal - start_bal;
     let error = (transaction_sum - expected).abs();
 
     tracing::info!(
         bank        = %bank,
-        start_bal   = %start_bal,
-        end_bal     = %end_bal,
-        transaction_sum      = %transaction_sum,
-        expected    = %expected,
-        error       = %error,
+        start_bal   = %format_cents(start_bal),
+        end_bal     = %format_cents(end_bal),
+        transaction_sum = %format_cents(transaction_sum),
+        expected    = %format_cents(expected),
+        error       = %format_cents(error),
         "Balance validation"
     );
 
-    if error > 0.005 {
+    if error != 0 {
         anyhow::bail!(
             "Validation du solde échouée :\n\
-             • Somme des transactions analysées : {:.2} €\n\
-             • Variation de solde attendue (solde final − solde initial) : {:.2} €\n\
-             • Écart : {:.2} €\n\n\
+             • Somme des transactions analysées : {} €\n\
+             • Variation de solde attendue (solde final − solde initial) : {} €\n\
+             • Écart : {} €\n\n\
              Le fichier n'a pas été sauvegardé. Vérifiez que le relevé est complet et non tronqué.",
-            transaction_sum,
-            expected,
-            error
+            format_cents(transaction_sum),
+            format_cents(expected),
+            format_cents(error)
         );
     }
     Ok(())
@@ -204,13 +205,65 @@ pub fn detect_and_parse_positioned(
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
-/// Parse a European-formatted amount string like "1 234,56" or "1.234,56".
-pub fn parse_european_amount(s: &str) -> Option<f64> {
-    let cleaned = s
-        .trim()
-        .replace('\u{00a0}', "") // non-breaking space
-        .replace(' ', "")
-        .replace('.', "")
-        .replace(',', ".");
-    cleaned.parse::<f64>().ok()
+/// Parse a European-formatted amount string like "1 234,56" or "1.234,56" into cents.
+pub fn parse_european_amount(s: &str) -> Option<i64> {
+    // `.` is the thousands separator here; `,` the decimal one.
+    crate::currency::parse_cents(&s.replace('.', ""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(amount_cents: i64) -> ParsedTransaction {
+        ParsedTransaction {
+            date: "2026-01-05".into(),
+            transaction_date: "2026-01-05".into(),
+            operation: "CB".into(),
+            amount_cents,
+            parse_note: None,
+        }
+    }
+
+    /// Statement amounts are decimal text, read digit by digit into cents.
+    #[test]
+    fn european_amounts_are_read_into_cents() {
+        assert_eq!(parse_european_amount("43,38"), Some(4338));
+        assert_eq!(parse_european_amount("0,05"), Some(5));
+        assert_eq!(parse_european_amount("1 234,56"), Some(123456));
+        assert_eq!(parse_european_amount("1.234,56"), Some(123456));
+        assert_eq!(parse_european_amount("1\u{a0}234,56"), Some(123456));
+        assert_eq!(parse_european_amount("12.345.678,90"), Some(1234567890));
+        // Not exact as floats (0.29 × 100 = 28.999…): exact here.
+        assert_eq!(parse_european_amount("0,29"), Some(29));
+        assert_eq!(parse_european_amount("1,005"), None);
+        assert_eq!(parse_european_amount("abc"), None);
+    }
+
+    #[test]
+    fn statement_balances_are_in_cents() {
+        let text = "SOLDE CREDITEUR AU 26.12.2025       3 930,65\n\
+                    02/01/2026 CB CAFE 3,50\n\
+                    SOLDE DEBITEUR AU 30/01/2026       1.171,17\n";
+        assert_eq!(extract_statement_balances(text), Some((393065, -117117)));
+        // With the accent too.
+        let text = "SOLDE CRÉDITEUR AU 01/01/2026 10,00\nSOLDE DÉBITEUR AU 31/01/2026 0,50";
+        assert_eq!(extract_statement_balances(text), Some((1000, -50)));
+        assert_eq!(extract_statement_balances("SOLDE CREDITEUR AU 01/01/2026 10,00"), None);
+    }
+
+    /// The parsed lines must add up to the balance change exactly: one cent off refuses
+    /// the file, and many small lines never drift.
+    #[test]
+    fn balance_check_is_exact_to_the_cent() {
+        let lines = [line(-4338), line(12988), line(-602)];
+        assert!(validate_balance("Test", &lines, 100000, 108048).is_ok());
+        let err = validate_balance("Test", &lines, 100000, 108049).unwrap_err().to_string();
+        assert!(err.contains("Écart : 0.01 €"), "{err}");
+        assert!(err.contains("80.48 €") && err.contains("80.49 €"), "{err}");
+
+        let coffees = vec![line(-29); 1000];
+        assert!(validate_balance("Test", &coffees, 0, -29000).is_ok());
+        assert!(validate_balance("Test", &coffees, 0, -29001).is_err());
+    }
 }

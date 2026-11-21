@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     clock::UserClock,
-    currency::{self, convert, to_cents, Rates},
+    currency::{self, convert, Rates},
     error::{AppError, AppResult},
     models::{Bank, ParsedTransaction, User},
     parsers::{all_parsers, detect_and_parse, detect_and_parse_positioned, lopdf_text, ParsedStatement},
@@ -639,7 +639,7 @@ async fn convert_statement(
         let Some(rate) = rates.rate(original_currency_id, &t.date) else {
             return Ok(Err(format!("Taux de change du {} introuvable : importation refusée.", t.date)));
         };
-        let original = to_cents(t.amount);
+        let original = t.amount_cents;
         amounts.push((original, rate, convert(original, rate)));
     }
     Ok(Ok(ConvertedStatement { original_currency_id, default_currency_id, amounts }))
@@ -1231,7 +1231,7 @@ fn missing_lines(parsed: Vec<ParsedTransaction>, stored: Vec<(String, String, i6
     parsed
         .into_iter()
         .filter(|t| {
-            let key = (t.date.clone(), t.operation.clone(), to_cents(t.amount));
+            let key = (t.date.clone(), t.operation.clone(), t.amount_cents);
             match remaining.get_mut(&key).filter(|c| **c > 0) {
                 Some(count) => { *count -= 1; false }
                 None => true,
@@ -1274,22 +1274,22 @@ mod tests {
         assert!(check_pdf_upload(&format!("{}.pdf", "a".repeat(200)), PDF).is_err());
     }
 
-    fn line(date: &str, operation: &str, amount: f64, parse_note: Option<&str>) -> ParsedTransaction {
+    fn line(date: &str, operation: &str, amount_cents: i64, parse_note: Option<&str>) -> ParsedTransaction {
         ParsedTransaction {
             date: date.into(),
             transaction_date: date.into(),
             operation: operation.into(),
-            amount,
+            amount_cents,
             parse_note: parse_note.map(Into::into),
         }
     }
 
     #[test]
     fn a_broken_line_rejects_the_file() {
-        assert!(reject_broken(&[line("2026-01-05", "CB CAFE", -3.5, None)]).is_ok());
+        assert!(reject_broken(&[line("2026-01-05", "CB CAFE", -350, None)]).is_ok());
         let err = reject_broken(&[
-            line("2026-01-05", "CB CAFE", -3.5, None),
-            line("2026-01-06", "VIR ???", 0.0, Some("montant illisible")),
+            line("2026-01-05", "CB CAFE", -350, None),
+            line("2026-01-06", "VIR ???", 0, Some("montant illisible")),
         ])
         .unwrap_err();
         assert!(err.starts_with("1 ligne(s)"), "{}", err);
@@ -1300,7 +1300,7 @@ mod tests {
     /// exactly one back; nothing when the app has them all (or more).
     #[test]
     fn reparse_finds_exactly_the_missing_lines() {
-        let parsed = || vec![line("2026-01-05", "CB CAFE", -3.5, None), line("2026-01-05", "CB CAFE", -3.5, None), line("2026-01-06", "LOYER", -800.0, None)];
+        let parsed = || vec![line("2026-01-05", "CB CAFE", -350, None), line("2026-01-05", "CB CAFE", -350, None), line("2026-01-06", "LOYER", -80000, None)];
         let stored = |n: usize| {
             let mut v = vec![("2026-01-06".to_string(), "LOYER".to_string(), -80000)];
             v.extend(std::iter::repeat(("2026-01-05".to_string(), "CB CAFE".to_string(), -350)).take(n));
@@ -1323,7 +1323,7 @@ mod tests {
             filename: filename.into(),
             content_hash: format!("{:x}", Sha256::digest(content)),
             bytes: bytes::Bytes::copy_from_slice(content),
-            transactions: vec![line("2026-01-05", "CB CAFE", -3.5, None), line("2026-01-06", "SALAIRE", 2500.0, None)],
+            transactions: vec![line("2026-01-05", "CB CAFE", -350, None), line("2026-01-06", "SALAIRE", 250000, None)],
             created: std::time::Instant::now(),
         }
     }
@@ -1364,6 +1364,30 @@ mod tests {
         let rows: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT amount_cents, original_amount_cents, status_id FROM transactions ORDER BY id")
             .fetch_all(&app.state.db).await.unwrap();
         assert_eq!(rows, vec![(-350, -350, 1), (250000, 250000, 1)]);
+    }
+
+    /// A statement in another currency keeps each line's original cents and converts it
+    /// at its date's rate, rounded to the cent; a missing rate refuses the whole file.
+    #[tokio::test]
+    async fn foreign_statement_is_converted_to_the_cent() {
+        let app = test_app().await;
+        let alice = add_user(&app.state.db, "Alice").await;
+        seed_rate(&app.state.db, "USD", "EUR", "2026-01-05", 0.9137).await;
+        let usd = |name: &str, content: &[u8]| PendingUpload { currency_code: "USD".into(), ..upload(alice, name, content) };
+
+        // No rate for 2026-01-06 yet: refused, nothing written.
+        let err = confirm(&app, alice, usd("releve.pdf", b"%PDF-1 janvier %%EOF")).await.unwrap_err();
+        assert!(err.contains("Taux de change"), "{}", err);
+        assert_eq!(counts(&app).await, (0, 0));
+
+        seed_rate(&app.state.db, "USD", "EUR", "2026-01-06", 0.91375).await;
+        confirm(&app, alice, usd("releve.pdf", b"%PDF-1 janvier %%EOF")).await.unwrap();
+        let rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT original_amount_cents, original_currency_id, amount_cents, currency_id FROM transactions ORDER BY id",
+        )
+        .fetch_all(&app.state.db).await.unwrap();
+        // −3.50 $ × 0.9137 = −3.19795 €; 2 500.00 $ × 0.91375 = 2 284.375 €.
+        assert_eq!(rows, vec![(-350, USD, -320, EUR), (250000, USD, 228438, EUR)]);
     }
 
     /// Another statement with the same name is refused, and the first one's PDF is left

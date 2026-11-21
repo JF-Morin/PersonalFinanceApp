@@ -64,8 +64,8 @@ pub struct Category {
 
 /// Intermediate struct produced by bank parsers, before the transaction is written to the DB.
 /// `parse_note` is non-None when the parser could not fully interpret the line
-/// (amount or operation missing) — the whole file is then rejected. `amount` is in the
-/// statement's currency (`BankParser::currency_code`); it becomes cents when stored.
+/// (amount or operation missing) — the whole file is then rejected. `amount_cents` is in
+/// the statement's currency (`BankParser::currency_code`).
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ParsedTransaction {
     /// ISO date string "YYYY-MM-DD" — the posting / value date.
@@ -73,7 +73,7 @@ pub struct ParsedTransaction {
     /// The transaction (operation) date, which may differ from the posting date.
     pub transaction_date: String,
     pub operation: String,
-    pub amount: f64,
+    pub amount_cents: i64,
     /// Set when the parser matched the line but couldn't extract all fields cleanly.
     #[serde(default)]
     pub parse_note: Option<String>,
@@ -101,14 +101,12 @@ pub struct TransactionView {
     /// May differ from `date` for bank-value-date vs posting-date.
     pub transaction_date: String,
     pub operation: String,
-    /// Converted amount in the default currency (`amount_cents`), for display; sums
-    /// and comparisons use `amount_cents`.
-    pub amount: f64,
+    /// Converted amount in the default currency, in cents.
     pub amount_cents: i64,
     pub currency_symbol: String,
     pub currency_id: i64,
-    /// What really happened: the statement line or what the user typed, in its own currency.
-    pub original_amount: f64,
+    /// What really happened: the statement line or what the user typed, in its own
+    /// currency, in cents.
     pub original_amount_cents: i64,
     pub original_currency_id: i64,
     pub original_currency_symbol: String,
@@ -137,33 +135,34 @@ pub struct TransactionView {
 
 /// Balance summary for one (user1, user2, currency) triple.
 /// The home page renders one card per entry.
-/// `debtor` owes `net_amount` to `creditor` based on completed shared transactions.
+/// `debtor` owes `net_amount_cents` to `creditor` based on completed shared transactions.
+/// Every amount is in cents.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UserPairBalance {
     pub user1_name: String,
     /// Total of user1's negative (expense) transactions.
-    pub user1_total_debit: f64,
+    pub user1_total_debit_cents: i64,
     /// Total of user1's positive (income) transactions.
-    pub user1_total_credit: f64,
+    pub user1_total_credit_cents: i64,
     /// User1's share of expenses that involve user2.
-    pub user1_debit_for_other: f64,
+    pub user1_debit_for_other_cents: i64,
     /// User1's share of income that involves user2.
-    pub user1_credit_for_other: f64,
+    pub user1_credit_for_other_cents: i64,
     /// Net amount user1 owes to / is owed by user2 (debit_for_other + credit_for_other).
-    pub user1_total_for_other: f64,
+    pub user1_total_for_other_cents: i64,
 
     pub user2_name: String,
-    pub user2_total_debit: f64,
-    pub user2_total_credit: f64,
-    pub user2_debit_for_other: f64,
-    pub user2_credit_for_other: f64,
-    pub user2_total_for_other: f64,
+    pub user2_total_debit_cents: i64,
+    pub user2_total_credit_cents: i64,
+    pub user2_debit_for_other_cents: i64,
+    pub user2_credit_for_other_cents: i64,
+    pub user2_total_for_other_cents: i64,
 
     /// Name of the person who owes money (empty if balanced).
     pub debtor: String,
     /// Name of the person who is owed money (empty if balanced).
     pub creditor: String,
     /// Absolute net amount owed.
-    pub net_amount: f64,
+    pub net_amount_cents: i64,
     pub currency_symbol: String,
 }

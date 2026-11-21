@@ -36,7 +36,7 @@ impl BankParser for BnpParibasParser {
         let transaction_start_re = Regex::new(r"^(\d{2})\.(\d{2})\s")?;
 
         let mut transactions: Vec<ParsedTransaction> = Vec::new();
-        let mut pending: Option<(String, String, f64, Vec<String>, Option<String>)> = None;
+        let mut pending: Option<(String, String, i64, Vec<String>, Option<String>)> = None;
 
         for line in text.lines() {
             if skip_re.is_match(line) {
@@ -73,7 +73,7 @@ impl BankParser for BnpParibasParser {
                     date: date.clone(),
                     transaction_date: date,
                     operation: raw.clone(),
-                    amount: 0.0,
+                    amount_cents: 0,
                     parse_note: Some(format!("Ligne non analysée : {}", raw)),
                 });
             } else if let Some((_, _, _, ref mut ops, _)) = pending {
@@ -110,7 +110,7 @@ fn parse_bnp_positioned(items: &[TextItem]) -> Result<Vec<ParsedTransaction>> {
 
     let rows = rows_from_items(items);
     let mut transactions: Vec<ParsedTransaction> = Vec::new();
-    let mut pending: Option<(String, String, f64, Vec<String>)> = None;
+    let mut pending: Option<(String, String, i64, Vec<String>)> = None;
 
     for row in &rows {
         let row_text: String = row.iter().map(|i| i.text.as_str()).collect::<Vec<_>>().join(" ");
@@ -266,7 +266,7 @@ fn rows_from_items(items: &[TextItem]) -> Vec<Vec<&TextItem>> {
 }
 
 fn flush_pos(
-    pending: &mut Option<(String, String, f64, Vec<String>)>,
+    pending: &mut Option<(String, String, i64, Vec<String>)>,
     out: &mut Vec<ParsedTransaction>,
 ) {
     if let Some((d, v, a, ops)) = pending.take() {
@@ -274,7 +274,7 @@ fn flush_pos(
             date: d,
             transaction_date: v,
             operation: ops.join(" "),
-            amount: a,
+            amount_cents: a,
             parse_note: None,
         });
     }
@@ -299,7 +299,7 @@ fn is_credit_keyword(description: &str) -> bool {
 }
 
 fn flush(
-    pending: &mut Option<(String, String, f64, Vec<String>, Option<String>)>,
+    pending: &mut Option<(String, String, i64, Vec<String>, Option<String>)>,
     out: &mut Vec<ParsedTransaction>,
 ) {
     if let Some((d, v, a, ops, note)) = pending.take() {
@@ -307,7 +307,7 @@ fn flush(
             date: d,
             transaction_date: v,
             operation: ops.join(" "),
-            amount: a,
+            amount_cents: a,
             parse_note: note,
         });
     }
@@ -405,13 +405,13 @@ SOLDE CREDITEUR AU 26.01.2026 2 687,84";
         let transactions = p.parse(SAMPLE).expect("text fallback parse");
         assert_eq!(transactions.len(), 8);
 
-        assert!((transactions[0].amount - 43.38).abs() < 0.01, "REMBOURST → credit");
-        assert!((transactions[1].amount + 43.38).abs() < 0.01, "FACTURE → debit");
-        assert!((transactions[2].amount - 129.88).abs() < 0.01, "second REMBOURST → credit");
+        assert_eq!(transactions[0].amount_cents, 4338, "REMBOURST → credit");
+        assert_eq!(transactions[1].amount_cents, -4338, "FACTURE → debit");
+        assert_eq!(transactions[2].amount_cents, 12988, "second REMBOURST → credit");
         assert_eq!(transactions[5].date, "2026-01-05");
         assert_eq!(transactions[6].date, "2026-01-16");
-        assert!((transactions[6].amount + 80.00).abs() < 0.01);
-        assert!((transactions[7].amount + 6.02).abs() < 0.01);
+        assert_eq!(transactions[6].amount_cents, -8000);
+        assert_eq!(transactions[7].amount_cents, -602);
     }
 
     /// Print raw text extracted by pdf_extract.

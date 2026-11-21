@@ -15,19 +15,40 @@ use anyhow::{anyhow, bail, Context};
 
 use crate::db::DbPool;
 
-/// `12.34` → `1234`.
-pub fn to_cents(amount: f64) -> i64 {
-    (amount * 100.0).round() as i64
+/// A typed or printed amount → cents, read digit by digit (no float): `"12.34"`, `"-12,5"`,
+/// `"1 234,56"`, `"+3"`. One decimal separator (`.` or `,`), at most two decimals; spaces
+/// (also non-breaking) are ignored. `None` for anything else.
+pub fn parse_cents(s: &str) -> Option<i64> {
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let (negative, number) = match s.strip_prefix('-').or_else(|| s.strip_prefix('−')) {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(&s)),
+    };
+    let (units, decimals) = number.split_once(['.', ',']).unwrap_or((number, ""));
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    if (units.is_empty() && decimals.is_empty()) || decimals.len() > 2 || !digits(units) || !digits(decimals) {
+        return None;
+    }
+    let units: i64 = if units.is_empty() { 0 } else { units.parse().ok()? };
+    let decimals: i64 = format!("{:0<2}", decimals).parse().ok()?;
+    let cents = units.checked_mul(100)?.checked_add(decimals)?;
+    Some(if negative { -cents } else { cents })
 }
 
-/// `1234` → `12.34` (for display and parsing user input only — sums stay in cents).
-pub fn from_cents(cents: i64) -> f64 {
-    cents as f64 / 100.0
+/// `-1234` → `"-12.34"`, written from the integer (for display, CSV and form values).
+pub fn format_cents(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    format!("{}{}.{:02}", sign, cents.unsigned_abs() / 100, cents.unsigned_abs() % 100)
 }
 
 /// An amount in cents converted with `rate`, rounded to the cent.
 pub fn convert(cents: i64, rate: f64) -> i64 {
     (cents as f64 * rate).round() as i64
+}
+
+/// `share` percent of an amount in cents, rounded to the cent.
+pub fn portion(cents: i64, share: f64) -> i64 {
+    (cents as f64 * share / 100.0).round() as i64
 }
 
 /// Daily rates from one currency to another, by date (`YYYY-MM-DD`).
@@ -226,10 +247,48 @@ mod tests {
 
     #[test]
     fn cents() {
-        assert_eq!(to_cents(-12.34), -1234);
-        assert_eq!(to_cents(0.1 + 0.2), 30);
-        assert_eq!(from_cents(-1234), -12.34);
+        assert_eq!(parse_cents("-12.34"), Some(-1234));
+        assert_eq!(parse_cents("12,5"), Some(1250));
+        assert_eq!(parse_cents("1\u{a0}234,56"), Some(123456));
+        assert_eq!(parse_cents("+3"), Some(300));
+        assert_eq!(parse_cents(".07"), Some(7));
+        assert_eq!(parse_cents("0.1"), Some(10));
+        for bad in ["", "-", ".", "1.234", "1.2.3", "abc", "1e3", "12,3a"] {
+            assert_eq!(parse_cents(bad), None, "{bad}");
+        }
+        assert_eq!(format_cents(-1234), "-12.34");
+        assert_eq!(format_cents(5), "0.05");
+        assert_eq!(format_cents(-5), "-0.05");
         assert_eq!(convert(-10000, 0.85317), -8532);
+        assert_eq!(portion(-1001, 50.0), -501);
+        assert_eq!(portion(10000, 33.33), 3333);
+    }
+
+    /// Conversions and portions always land on a whole cent, half a cent away from zero,
+    /// the same for expenses and income.
+    #[test]
+    fn calculations_round_to_the_cent() {
+        assert_eq!(convert(1000, 1.0), 1000);
+        assert_eq!(convert(-350, 0.9137), -320); // −319.795
+        assert_eq!(convert(350, 0.9137), 320);
+        assert_eq!(convert(1, 0.5), 1); // half a cent
+        assert_eq!(convert(-1, 0.5), -1);
+        assert_eq!(convert(0, 0.9137), 0);
+        assert_eq!(portion(-1001, 50.0), -501);
+        assert_eq!(portion(1001, 50.0), 501);
+        assert_eq!(portion(-10000, 33.33), -3333);
+        assert_eq!(portion(-10000, 33.34), -3334);
+        assert_eq!(portion(-1234, 100.0), -1234);
+        assert_eq!(portion(-1234, 0.0), 0);
+    }
+
+    /// Text → cents → text gives the same amount back, sign included.
+    #[test]
+    fn cents_round_trip_through_text() {
+        for cents in [0, 1, -1, 9, 10, 99, 100, -100, 123456, -98000, i64::MAX / 100] {
+            assert_eq!(parse_cents(&format_cents(cents)), Some(cents), "{cents}");
+        }
+        assert_eq!(parse_cents("99999999999999999999"), None); // overflow, not a wrap
     }
 
     #[test]

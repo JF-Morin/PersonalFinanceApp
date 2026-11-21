@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use crate::{
     clock::UserClock,
-    currency::{self, convert, from_cents, to_cents, Rates},
+    currency::{self, convert, format_cents, Rates},
     db::DbPool,
     error::{AppError, AppResult},
     models::{Category, Currency, ShareView, TransactionView, User},
@@ -71,7 +71,7 @@ pub struct TransactionFilter {
     pub status: Vec<String>,
     /// "debit" (expenses) or "credit" (income).
     pub kind: Option<String>,
-    /// Bounds on the absolute amount.
+    /// Bounds on the absolute amount (typed in units, used in cents).
     pub amount_min: Option<String>,
     pub amount_max: Option<String>,
     /// "manual" or "pdf".
@@ -101,8 +101,8 @@ impl TransactionFilter {
     fn category_none(&self) -> bool { self.category.iter().any(|c| c == "none") }
     fn owner_ids(&self) -> Vec<i64> { filters::ids(&self.owner) }
     fn participant_ids(&self) -> Vec<i64> { filters::ids(&self.participant) }
-    fn amount_min(&self) -> Option<f64> { filters::number(&self.amount_min) }
-    fn amount_max(&self) -> Option<f64> { filters::number(&self.amount_max) }
+    fn amount_min(&self) -> Option<i64> { filters::amount_cents(&self.amount_min) }
+    fn amount_max(&self) -> Option<i64> { filters::amount_cents(&self.amount_max) }
 
     fn statuses(&self) -> Vec<&'static str> {
         STATUSES.iter().map(|&(s, _)| s).filter(|s| self.status.iter().any(|v| v == s)).collect()
@@ -163,8 +163,8 @@ impl TransactionFilter {
         p.extend(self.participant_ids().into_iter().map(|u| ("participant", u.to_string())));
         p.extend(self.statuses().into_iter().map(|s| ("status", s.to_string())));
         if let Some(k) = self.kind() { p.push(("kind", k.to_string())); }
-        if let Some(a) = self.amount_min() { p.push(("amount_min", a.to_string())); }
-        if let Some(a) = self.amount_max() { p.push(("amount_max", a.to_string())); }
+        if let Some(a) = self.amount_min() { p.push(("amount_min", format_cents(a))); }
+        if let Some(a) = self.amount_max() { p.push(("amount_max", format_cents(a))); }
         if let Some(s) = self.source() { p.push(("source", s.to_string())); }
         p
     }
@@ -235,8 +235,8 @@ impl TransactionFilter {
         }
         let amount = filters::number_range_label(
             "Montant",
-            self.amount_min().map(|a| format!("{:.2}", a)),
-            self.amount_max().map(|a| format!("{:.2}", a)),
+            self.amount_min().map(format_cents),
+            self.amount_max().map(format_cents),
         );
         if let Some(a) = amount {
             chips.add("fa-coins", a, |f| { f.amount_min = None; f.amount_max = None; });
@@ -307,11 +307,9 @@ fn filter_and_sort(mut views: Vec<TransactionView>, filter: &TransactionFilter) 
         _ => {}
     }
     if let Some(min) = filter.amount_min() {
-        let min = to_cents(min);
         views.retain(|t| t.amount_cents.abs() >= min);
     }
     if let Some(max) = filter.amount_max() {
-        let max = to_cents(max);
         views.retain(|t| t.amount_cents.abs() <= max);
     }
     if let Some(source) = filter.source() {
@@ -506,8 +504,8 @@ pub async fn get_filters_modal(
     ctx.insert("participant_ids", &filter.participant_ids());
     ctx.insert("selected_statuses", &filter.statuses());
     ctx.insert("kind", &filter.kind().unwrap_or(""));
-    ctx.insert("amount_min", &filter.amount_min().map(|a| a.to_string()).unwrap_or_default());
-    ctx.insert("amount_max", &filter.amount_max().map(|a| a.to_string()).unwrap_or_default());
+    ctx.insert("amount_min", &filter.amount_min().map(format_cents).unwrap_or_default());
+    ctx.insert("amount_max", &filter.amount_max().map(format_cents).unwrap_or_default());
     ctx.insert("source", &filter.source().unwrap_or(""));
 
     let html = state.tera.render("modal/transaction_filters.html", &ctx)?;
@@ -561,9 +559,9 @@ pub async fn get_export_csv(
             text_cell(&t.owner_name),
             text_cell(status),
             text_cell(t.notes.as_deref().unwrap_or("")),
-            cents_cell(t.amount_cents),
+            format_cents(t.amount_cents),
             currency_code(t.currency_id),
-            cents_cell(t.original_amount_cents),
+            format_cents(t.original_amount_cents),
             currency_code(t.original_currency_id),
             t.exchange_rate.map(|r| r.to_string()).unwrap_or_default(),
         ];
@@ -589,12 +587,6 @@ pub async fn get_export_csv(
 fn text_cell(s: &str) -> String {
     let s = s.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '=' | '+' | '-' | '@')).trim_end();
     format!("\"{}\"", s.replace('"', "\"\""))
-}
-
-/// An amount in cents as `-12.34`, written from the integer (no float rounding).
-fn cents_cell(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    format!("{}{}.{:02}", sign, cents.abs() / 100, cents.abs() % 100)
 }
 
 /// A number without trailing zeros (`50`, `33.33`).
@@ -821,10 +813,10 @@ async fn update_transaction(
         },
         None => None,
     };
-    let amount: Option<f64> = match form.amount.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(a) => match a.replace(',', ".").parse() {
-            Ok(v) => Some(v),
-            Err(_) => return Ok(Err("Montant invalide.".into())),
+    let amount_cents: Option<i64> = match form.amount.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => match currency::parse_cents(a) {
+            Some(cents) => Some(cents),
+            None => return Ok(Err("Montant invalide.".into())),
         },
         None => None,
     };
@@ -862,7 +854,7 @@ async fn update_transaction(
     let (operation, original_cents) = if broken {
         (
             form.operation.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            amount.map(to_cents).unwrap_or(original_cents),
+            amount_cents.unwrap_or(original_cents),
         )
     } else {
         (None, original_cents)
@@ -1090,7 +1082,8 @@ async fn delete_transaction_inner(state: &AppState, jar: &SignedCookieJar, id: i
 pub struct ManualTransactionForm {
     pub date: String,
     pub operation: String,
-    pub amount: f64,
+    /// As typed (`12.34` or `12,34`); read straight into cents.
+    pub amount: String,
     /// Required: the currency the amount is in (no default — the user picks it).
     pub currency_id: Option<String>,
     pub category_id: Option<String>,
@@ -1130,9 +1123,9 @@ pub async fn post_manual_transaction(
     if chrono::NaiveDate::parse_from_str(&form.date, "%Y-%m-%d").is_err() {
         return Ok(htmx_inline_error("#manual-transaction-error", "Date invalide."));
     }
-    if !form.amount.is_finite() {
+    let Some(original_cents) = currency::parse_cents(&form.amount) else {
         return Ok(htmx_inline_error("#manual-transaction-error", "Montant invalide."));
-    }
+    };
     let original_currency_id: Option<i64> = match form.currency_id.as_deref().and_then(|s| s.parse::<i64>().ok()) {
         Some(id) => sqlx::query_scalar("SELECT id FROM currencies WHERE id = ?")
             .bind(id)
@@ -1148,7 +1141,6 @@ pub async fn post_manual_transaction(
     // default currency at the rate of its date. Without a rate the transaction is saved
     // as broken (amount 0); the rate is looked up again each time it is saved.
     let default_currency_id = currency::default_currency_id(&state.db).await;
-    let original_cents = to_cents(form.amount);
     let need = [(original_currency_id, form.date.clone())];
     let rate = match Rates::fetch(&state.db, default_currency_id, &need).await {
         Ok(rates) => rates.rate(original_currency_id, &form.date),
@@ -1306,11 +1298,9 @@ fn raw_to_view(r: TransactionViewRaw) -> TransactionView {
         date: r.date,
         transaction_date: r.transaction_date,
         operation: r.operation,
-        amount: from_cents(r.amount_cents),
         amount_cents: r.amount_cents,
         currency_symbol: r.currency_symbol,
         currency_id: r.currency_id,
-        original_amount: from_cents(r.original_amount_cents),
         original_amount_cents: r.original_amount_cents,
         is_foreign: r.original_currency_id != r.currency_id,
         original_currency_id: r.original_currency_id,
@@ -1469,8 +1459,173 @@ pub async fn change_default_currency(state: &AppState, new_currency_id: i64) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::change_default_currency;
+    use super::{change_default_currency, ManualTransactionForm, TransactionFilter, UpdateTransactionForm};
     use crate::test_support::*;
+    use axum::extract::{Path, State};
+    use axum::Form;
+
+    async fn body_text(resp: axum::response::Response) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    /// (original_amount_cents, amount_cents) of every transaction, in order.
+    async fn stored_cents(db: &crate::db::DbPool) -> Vec<(i64, i64)> {
+        sqlx::query_as("SELECT original_amount_cents, amount_cents FROM transactions ORDER BY id")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+
+    fn manual(amount: &str, currency: i64) -> ManualTransactionForm {
+        ManualTransactionForm {
+            date: "2026-01-05".into(),
+            operation: "Courses".into(),
+            amount: amount.into(),
+            currency_id: Some(currency.to_string()),
+            category_id: Some("1".into()),
+            notes: None,
+            shares_json: None,
+        }
+    }
+
+    fn correction(amount: &str) -> UpdateTransactionForm {
+        UpdateTransactionForm {
+            operation: None,
+            amount: Some(amount.into()),
+            category_id: Some("1".into()),
+            notes: None,
+            shares_json: None,
+            nav: None,
+        }
+    }
+
+    /// Mark a transaction broken, as a manual entry without a rate or a legacy line is.
+    async fn make_broken(db: &crate::db::DbPool, id: i64) {
+        sqlx::query("UPDATE transactions SET parse_note = 'montant illisible', status_id = 3 WHERE id = ?")
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    /// A typed amount (decimal, `.` or `,`) is stored as exact cents; anything else is
+    /// refused and nothing is written.
+    #[tokio::test]
+    async fn manual_amount_is_stored_in_cents() {
+        let app = test_app().await;
+        let alice = add_user(&app.state.db, "Alice").await;
+        for amount in ["12,34", "-0.29", "1 234.5", "-7"] {
+            let resp = super::post_manual_transaction(State(app.state.clone()), jar_for(&app.state, alice), Form(manual(amount, EUR))).await.unwrap();
+            assert!(!body_text(resp).await.contains("invalide"), "{amount}");
+        }
+        assert_eq!(stored_cents(&app.state.db).await, vec![(1234, 1234), (-29, -29), (123450, 123450), (-700, -700)]);
+
+        for amount in ["12.345", "abc", "", "1e3", "12,3,4"] {
+            let resp = super::post_manual_transaction(State(app.state.clone()), jar_for(&app.state, alice), Form(manual(amount, EUR))).await.unwrap();
+            assert_eq!(body_text(resp).await, "Montant invalide.", "{amount}");
+        }
+        assert_eq!(stored_cents(&app.state.db).await.len(), 4);
+    }
+
+    /// A manual amount in another currency keeps its original cents and is converted at
+    /// the rate of its date, rounded to the cent.
+    #[tokio::test]
+    async fn manual_foreign_amount_is_converted_to_the_cent() {
+        let app = test_app().await;
+        let alice = add_user(&app.state.db, "Alice").await;
+        seed_rate(&app.state.db, "USD", "EUR", "2026-01-05", 0.9137).await;
+        super::post_manual_transaction(State(app.state.clone()), jar_for(&app.state, alice), Form(manual("-3,50", USD))).await.unwrap();
+        assert_eq!(stored_cents(&app.state.db).await, vec![(-350, -320)]); // −319.795
+    }
+
+    /// Correcting a broken line: the typed decimal becomes cents, converted at the line's
+    /// rate and rounded; an invalid amount changes nothing. On a line that isn't broken,
+    /// the amount can't be changed.
+    #[tokio::test]
+    async fn correcting_a_broken_amount_uses_cents() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let alice = add_user(db, "Alice").await;
+        let broken = add_transaction(db, NewTransaction {
+            original_cents: 0, original_currency: USD, rate: Some(0.9137), amount_cents: 0, status: 3,
+            ..NewTransaction::complete(alice, "2026-01-05", 0, EUR)
+        }).await;
+        make_broken(db, broken).await;
+        let fine = add_transaction(db, NewTransaction::complete(alice, "2026-01-06", -1234, EUR)).await;
+
+        let err = super::update_transaction(&app.state, alice, broken, &correction("-100,505")).await.unwrap();
+        assert_eq!(err, Err("Montant invalide.".to_string()));
+        assert_eq!(stored_cents(db).await, vec![(0, 0), (-1234, -1234)]);
+
+        super::update_transaction(&app.state, alice, broken, &correction("-100,5")).await.unwrap().unwrap();
+        super::update_transaction(&app.state, alice, fine, &correction("-99")).await.unwrap().unwrap();
+        // −100.50 $ × 0.9137 = −91.82685 € → −91.83 €; the line that wasn't broken keeps its amount.
+        assert_eq!(stored_cents(db).await, vec![(-10050, -9183), (-1234, -1234)]);
+        let note: Option<String> = sqlx::query_scalar("SELECT parse_note FROM transactions WHERE id = ?")
+            .bind(broken).fetch_one(db).await.unwrap();
+        assert_eq!(note, None);
+    }
+
+    /// The amount filter is typed in decimals and compared in cents, bounds included, on
+    /// the absolute amount; a bound with more than two decimals is ignored.
+    #[tokio::test]
+    async fn amount_filter_compares_cents() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let alice = add_user(db, "Alice").await;
+        for cents in [-1233, -1234, 2000, -2001, 1500] {
+            add_transaction(db, NewTransaction::complete(alice, "2026-01-05", cents, EUR)).await;
+        }
+        let views = super::fetch_transaction_views(db, false).await.unwrap();
+        let amounts = |min: &str, max: &str| {
+            let filter = TransactionFilter {
+                year: Some("all".into()),
+                amount_min: Some(min.into()),
+                amount_max: Some(max.into()),
+                sort: Some("amount".into()),
+                dir: Some("asc".into()),
+                ..Default::default()
+            };
+            super::filter_and_sort(views.clone(), &filter).into_iter().map(|t| t.amount_cents).collect::<Vec<_>>()
+        };
+        assert_eq!(amounts("12,34", "20"), vec![-1234, 1500, 2000]);
+        assert_eq!(amounts("12.345", "20.00"), vec![-1234, -1233, 1500, 2000]);
+    }
+
+    /// The table row and the edit modal show the cents as decimals: the converted amount
+    /// with its sign, the original one, and the original amount in the correction field.
+    #[tokio::test]
+    async fn amounts_are_shown_as_decimals() {
+        let app = test_app_with_templates().await;
+        let db = &app.state.db;
+        let alice = add_user(db, "Alice").await;
+        let id = add_transaction(db, NewTransaction {
+            original_cents: -10050, original_currency: USD, rate: Some(0.9137), amount_cents: -9183,
+            ..NewTransaction::complete(alice, "2026-01-05", 0, EUR)
+        }).await;
+        add_transaction(db, NewTransaction::complete(alice, "2026-01-06", 5, EUR)).await;
+        make_broken(db, id).await;
+
+        let views = super::fetch_transaction_views(db, false).await.unwrap();
+        let mut ctx = tera::Context::new();
+        ctx.insert("current_user_id", &alice);
+        let row = |t: &crate::models::TransactionView| {
+            let mut ctx = ctx.clone();
+            ctx.insert("t", t);
+            app.state.tera.render("pages/transactions/_table_row.html", &ctx).unwrap()
+        };
+        let foreign = views.iter().find(|t| t.id == id).unwrap();
+        let html = row(foreign);
+        assert!(html.contains("−91.83 €"), "{html}");
+        assert!(html.contains("[100.50 $]"), "{html}");
+        let html = row(views.iter().find(|t| t.id != id).unwrap());
+        assert!(html.contains("+0.05 €"), "{html}");
+
+        let html = super::get_edit_modal(State(app.state.clone()), jar_for(&app.state, alice), Path(id)).await.unwrap().0;
+        assert!(html.contains("−91.83 €"), "{html}");
+        assert!(html.contains(r#"value="-100.50""#), "{html}");
+    }
 
     #[tokio::test]
     async fn categories_sort_ignoring_accents() {

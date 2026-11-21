@@ -45,6 +45,11 @@ pub fn number(s: &Option<String>) -> Option<f64> {
         .filter(|a| a.is_finite() && *a >= 0.0)
 }
 
+/// A non-negative amount typed in units (`12.5`, `12,50`), in cents.
+pub fn amount_cents(s: &Option<String>) -> Option<i64> {
+    s.as_deref().and_then(crate::currency::parse_cents).filter(|c| *c >= 0)
+}
+
 /// The numeric ids among `values`, sorted and without duplicates.
 pub fn ids(values: &[String]) -> Vec<i64> {
     let mut ids: Vec<i64> = values.iter().filter_map(|v| v.parse().ok()).collect();

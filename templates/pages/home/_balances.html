@@ -23,34 +23,34 @@
         <div class="flex justify-between text-sm">
           <span class="text-gray-400 dark:text-gray-500">Débits</span>
           <span class="text-red-600 dark:text-red-400 font-medium tabular-nums">
-            −{{ pb.user1_total_debit | abs | fixed2 }} {{ pb.currency_symbol }}
+            −{{ pb.user1_total_debit_cents | abs | cents }} {{ pb.currency_symbol }}
           </span>
         </div>
         <div class="flex justify-between text-sm">
           <span class="text-gray-400 dark:text-gray-500">Crédits</span>
           <span class="text-green-600 dark:text-green-400 font-medium tabular-nums">
-            +{{ pb.user1_total_credit | fixed2 }} {{ pb.currency_symbol }}
+            +{{ pb.user1_total_credit_cents | cents }} {{ pb.currency_symbol }}
           </span>
         </div>
         <div class="border-t border-gray-100 dark:border-slate-700 pt-1.5 mt-1">
           <div class="flex justify-between text-sm">
             <span class="text-gray-400 dark:text-gray-500 truncate pr-2">Débits pour {{ pb.user2_name }}</span>
             <span class="text-red-600 dark:text-red-400 tabular-nums whitespace-nowrap">
-              −{{ pb.user1_debit_for_other | abs | fixed2 }} {{ pb.currency_symbol }}
+              −{{ pb.user1_debit_for_other_cents | abs | cents }} {{ pb.currency_symbol }}
             </span>
           </div>
           <div class="flex justify-between text-sm">
             <span class="text-gray-400 dark:text-gray-500 truncate pr-2">Crédits pour {{ pb.user2_name }}</span>
             <span class="text-green-600 dark:text-green-400 tabular-nums whitespace-nowrap">
-              +{{ pb.user1_credit_for_other | fixed2 }} {{ pb.currency_symbol }}
+              +{{ pb.user1_credit_for_other_cents | cents }} {{ pb.currency_symbol }}
             </span>
           </div>
           <div class="flex justify-between text-sm font-semibold mt-1 pt-1 border-t border-gray-100 dark:border-slate-700">
             <span class="text-gray-600 dark:text-gray-300 truncate pr-2">Net pour {{ pb.user2_name }}</span>
-            {% if pb.user1_total_for_other > 0 %}
-            <span class="tabular-nums whitespace-nowrap text-green-600 dark:text-green-400">+{{ pb.user1_total_for_other | fixed2 }} {{ pb.currency_symbol }}</span>
-            {% elif pb.user1_total_for_other < 0 %}
-            <span class="tabular-nums whitespace-nowrap text-red-500 dark:text-red-400">−{{ pb.user1_total_for_other | abs | fixed2 }} {{ pb.currency_symbol }}</span>
+            {% if pb.user1_total_for_other_cents > 0 %}
+            <span class="tabular-nums whitespace-nowrap text-green-600 dark:text-green-400">+{{ pb.user1_total_for_other_cents | cents }} {{ pb.currency_symbol }}</span>
+            {% elif pb.user1_total_for_other_cents < 0 %}
+            <span class="tabular-nums whitespace-nowrap text-red-500 dark:text-red-400">−{{ pb.user1_total_for_other_cents | abs | cents }} {{ pb.currency_symbol }}</span>
             {% else %}
             <span class="tabular-nums whitespace-nowrap text-gray-400">0.00 {{ pb.currency_symbol }}</span>
             {% endif %}
@@ -66,34 +66,34 @@
         <div class="flex justify-between text-sm">
           <span class="text-gray-400 dark:text-gray-500">Débits</span>
           <span class="text-red-600 dark:text-red-400 font-medium tabular-nums">
-            −{{ pb.user2_total_debit | abs | fixed2 }} {{ pb.currency_symbol }}
+            −{{ pb.user2_total_debit_cents | abs | cents }} {{ pb.currency_symbol }}
           </span>
         </div>
         <div class="flex justify-between text-sm">
           <span class="text-gray-400 dark:text-gray-500">Crédits</span>
           <span class="text-green-600 dark:text-green-400 font-medium tabular-nums">
-            +{{ pb.user2_total_credit | fixed2 }} {{ pb.currency_symbol }}
+            +{{ pb.user2_total_credit_cents | cents }} {{ pb.currency_symbol }}
           </span>
         </div>
         <div class="border-t border-gray-100 dark:border-slate-700 pt-1.5 mt-1">
           <div class="flex justify-between text-sm">
             <span class="text-gray-400 dark:text-gray-500 truncate pr-2">Débits pour {{ pb.user1_name }}</span>
             <span class="text-red-600 dark:text-red-400 tabular-nums whitespace-nowrap">
-              −{{ pb.user2_debit_for_other | abs | fixed2 }} {{ pb.currency_symbol }}
+              −{{ pb.user2_debit_for_other_cents | abs | cents }} {{ pb.currency_symbol }}
             </span>
           </div>
           <div class="flex justify-between text-sm">
             <span class="text-gray-400 dark:text-gray-500 truncate pr-2">Crédits pour {{ pb.user1_name }}</span>
             <span class="text-green-600 dark:text-green-400 tabular-nums whitespace-nowrap">
-              +{{ pb.user2_credit_for_other | fixed2 }} {{ pb.currency_symbol }}
+              +{{ pb.user2_credit_for_other_cents | cents }} {{ pb.currency_symbol }}
             </span>
           </div>
           <div class="flex justify-between text-sm font-semibold mt-1 pt-1 border-t border-gray-100 dark:border-slate-700">
             <span class="text-gray-600 dark:text-gray-300 truncate pr-2">Net pour {{ pb.user1_name }}</span>
-            {% if pb.user2_total_for_other > 0 %}
-            <span class="tabular-nums whitespace-nowrap text-green-600 dark:text-green-400">+{{ pb.user2_total_for_other | fixed2 }} {{ pb.currency_symbol }}</span>
-            {% elif pb.user2_total_for_other < 0 %}
-            <span class="tabular-nums whitespace-nowrap text-red-500 dark:text-red-400">−{{ pb.user2_total_for_other | abs | fixed2 }} {{ pb.currency_symbol }}</span>
+            {% if pb.user2_total_for_other_cents > 0 %}
+            <span class="tabular-nums whitespace-nowrap text-green-600 dark:text-green-400">+{{ pb.user2_total_for_other_cents | cents }} {{ pb.currency_symbol }}</span>
+            {% elif pb.user2_total_for_other_cents < 0 %}
+            <span class="tabular-nums whitespace-nowrap text-red-500 dark:text-red-400">−{{ pb.user2_total_for_other_cents | abs | cents }} {{ pb.currency_symbol }}</span>
             {% else %}
             <span class="tabular-nums whitespace-nowrap text-gray-400">0.00 {{ pb.currency_symbol }}</span>
             {% endif %}
@@ -105,7 +105,7 @@
 
     <!-- Net balance footer -->
     <div class="px-4 py-3 bg-gray-50 dark:bg-slate-700/60 border-t border-gray-200 dark:border-slate-600 flex items-center justify-between">
-      {% if pb.net_amount > 0 %}
+      {% if pb.net_amount_cents > 0 %}
         <div class="flex items-center gap-2 text-sm">
           <i class="fas fa-arrow-right text-orange-500 text-xs"></i>
           <span>
@@ -114,7 +114,7 @@
             <strong>{{ pb.creditor }}</strong>
           </span>
         </div>
-        <span class="font-bold text-lg text-orange-500 tabular-nums">{{ pb.net_amount | fixed2 }} {{ pb.currency_symbol }}</span>
+        <span class="font-bold text-lg text-orange-500 tabular-nums">{{ pb.net_amount_cents | cents }} {{ pb.currency_symbol }}</span>
       {% else %}
         <div class="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
           <i class="fas fa-check-circle text-green-400"></i>

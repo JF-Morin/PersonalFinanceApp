@@ -33,7 +33,7 @@ impl BankParser for CreditMutuelParser {
         let transaction_start_re = Regex::new(r"^(\d{2}/\d{2}/\d{4})\s")?;
 
         let mut transactions: Vec<ParsedTransaction> = Vec::new();
-        let mut pending: Option<(String, String, f64, Vec<String>, Option<String>)> = None;
+        let mut pending: Option<(String, String, i64, Vec<String>, Option<String>)> = None;
 
         for line in text.lines() {
             if skip_re.is_match(line) {
@@ -68,7 +68,7 @@ impl BankParser for CreditMutuelParser {
                     date: date.clone(),
                     transaction_date: date,
                     operation: raw.clone(),
-                    amount: 0.0,
+                    amount_cents: 0,
                     parse_note: Some(format!("Ligne non analysée : {}", raw)),
                 });
             } else if let Some((_, _, _, ref mut ops, _)) = pending {
@@ -141,7 +141,7 @@ iban\s*:|page\s+\d|ccm\s+grenoble|avenue\s+alsace|creditmutuel|bic\s*:)",
     }
 
     let mut transactions: Vec<ParsedTransaction> = Vec::new();
-    let mut pending: Option<(String, String, f64, Vec<String>, Option<String>)> = None;
+    let mut pending: Option<(String, String, i64, Vec<String>, Option<String>)> = None;
 
     for row in &rows {
         let mut cols: Vec<(&f64, &str)> = row.iter().map(|i| (&i.x, i.text.as_str())).collect();
@@ -173,12 +173,12 @@ iban\s*:|page\s+\d|ccm\s+grenoble|avenue\s+alsace|creditmutuel|bic\s*:)",
                 .collect();
             let op_text = op_parts.join(" ");
 
-            let debit: Option<f64> = cols
+            let debit: Option<i64> = cols
                 .iter()
                 .filter(|(x, _)| **x >= 430.0 && **x < 490.0)
                 .filter_map(|(_, t)| parse_european_amount(t))
                 .next();
-            let credit: Option<f64> = cols
+            let credit: Option<i64> = cols
                 .iter()
                 .filter(|(x, _)| **x >= 490.0)
                 .filter_map(|(_, t)| parse_european_amount(t))
@@ -201,7 +201,7 @@ iban\s*:|page\s+\d|ccm\s+grenoble|avenue\s+alsace|creditmutuel|bic\s*:)",
                             date: date.clone(),
                             transaction_date: date,
                             operation: raw.clone(),
-                            amount: 0.0,
+                            amount_cents: 0,
                             parse_note: Some(format!("Montant introuvable : {}", raw)),
                         });
                     }
@@ -227,13 +227,13 @@ iban\s*:|page\s+\d|ccm\s+grenoble|avenue\s+alsace|creditmutuel|bic\s*:)",
     Ok(transactions)
 }
 
-fn flush(pending: &mut Option<(String, String, f64, Vec<String>, Option<String>)>, out: &mut Vec<ParsedTransaction>) {
+fn flush(pending: &mut Option<(String, String, i64, Vec<String>, Option<String>)>, out: &mut Vec<ParsedTransaction>) {
     if let Some((d, v, a, ops, note)) = pending.take() {
         out.push(ParsedTransaction {
             date: d,
             transaction_date: v,
             operation: ops.join(" "),
-            amount: a,
+            amount_cents: a,
             parse_note: note,
         });
     }
@@ -292,34 +292,46 @@ Réf : 005 SOLDE CREDITEUR AU 01/06/2026       16.368,49";
         assert_eq!(transactions[0].date, "2026-05-02");
         assert_eq!(transactions[0].transaction_date, "2026-05-02");
         assert_eq!(transactions[0].operation, "VIR SEPA LOYER MAI 2026");
-        assert!((transactions[0].amount + 980.00).abs() < 0.01);
+        assert_eq!(transactions[0].amount_cents, -98000);
 
         // Debit with continuation merchant line
         assert_eq!(transactions[2].date, "2026-05-04");
         assert!(transactions[2].operation.contains("PAIEMENT PSC 0205 GRENOBLE"));
         assert!(transactions[2].operation.contains("AU VIEUX CAMPEUR CARTE 4212"), "continuation appended");
-        assert!((transactions[2].amount + 39.95).abs() < 0.01);
+        assert_eq!(transactions[2].amount_cents, -3995);
 
         // Debit with different valeur date
         assert_eq!(transactions[3].date, "2026-05-07");
         assert_eq!(transactions[3].transaction_date, "2026-05-01");
-        assert!((transactions[3].amount + 9.40).abs() < 0.01);
+        assert_eq!(transactions[3].amount_cents, -940);
 
         // Credit with dot-thousands separator and continuation
         assert_eq!(transactions[4].date, "2026-05-10");
         assert!(transactions[4].operation.contains("VIR INST JEAN-FRANCOIS MOIN"));
         assert!(transactions[4].operation.contains("REMBOURSEMENT PARTIEL 1"), "continuation appended");
-        assert!((transactions[4].amount - 3000.00).abs() < 0.01, "credit should be positive");
+        assert_eq!(transactions[4].amount_cents, 300000, "credit should be positive");
 
         // Debit with long card number in operation
         assert!(transactions[5].operation.contains("493518627463"));
         assert!(transactions[5].operation.contains("MOL*EXTREMTEXTIL CARTE 4212"), "continuation appended");
-        assert!((transactions[5].amount + 99.42).abs() < 0.01);
+        assert_eq!(transactions[5].amount_cents, -9942);
 
         // Salary credit
         assert_eq!(transactions[6].date, "2026-05-28");
         assert_eq!(transactions[6].operation, "VIR AMETEK SAS");
-        assert!((transactions[6].amount - 3013.15).abs() < 0.01, "credit should be positive");
+        assert_eq!(transactions[6].amount_cents, 301315, "credit should be positive");
+    }
+
+    /// The whole text path: detected, amounts read into cents, and checked against the
+    /// statement's balances to the cent (the sample's lines add up to +4 743,38).
+    #[test]
+    fn statement_is_checked_to_the_cent() {
+        let text = |closing: &str| format!("CAISSE DE CREDIT MUTUEL\n{}", SAMPLE.replace("16.368,49", closing));
+        let statement = crate::parsers::detect_and_parse(&text("15.914,55")).expect("balanced statement");
+        assert_eq!(statement.bank_name, "Crédit Mutuel");
+        assert_eq!(statement.transactions.iter().map(|t| t.amount_cents).sum::<i64>(), 474338);
+        let err = crate::parsers::detect_and_parse(&text("15.914,56")).unwrap_err().to_string();
+        assert!(err.contains("Écart : 0.01 €"), "{err}");
     }
 
     #[test]

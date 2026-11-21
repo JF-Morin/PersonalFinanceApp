@@ -68,6 +68,14 @@ pub async fn test_app() -> TestApp {
     TestApp { state, dir }
 }
 
+/// `test_app` with the real templates (and the app's filters), for handlers that render
+/// HTML.
+pub async fn test_app_with_templates() -> TestApp {
+    let mut app = test_app().await;
+    app.state.tera = Arc::new(crate::load_templates().expect("templates"));
+    app
+}
+
 /// The session cookie of `user_id`, as the login sets it.
 pub fn jar_for(state: &AppState, user_id: i64) -> SignedCookieJar {
     SignedCookieJar::new(state.cookie_key.clone()).add(Cookie::new("user_id", user_id.to_string()))

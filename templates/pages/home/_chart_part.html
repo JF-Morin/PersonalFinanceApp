@@ -2,8 +2,8 @@
   Rendered alone by GET /home/chart-part. Alpine runs init() whenever this canvas is
   added (page load or HTMX swap) and destroy() when it's swapped out, so no page
   script is needed. Labels/totals are json_encode'd, then HTML-escaped by Tera,
-  which keeps them valid inside the double-quoted attribute. Totals are in the default
-  currency (`currency`).
+  which keeps them valid inside the double-quoted attribute. Totals are integer cents in
+  the default currency (`currency`); only the tooltip turns them into units.
 #}
 <p class="text-xs text-gray-400 dark:text-gray-500 mb-3 text-center">
   <i class="fas fa-coins mr-1"></i>Montants en {{ currency.name }} ({{ currency.symbol }})
@@ -33,7 +33,7 @@
                   responsive: true,
                   plugins: {
                     legend: { position: 'bottom' },
-                    tooltip: { callbacks: { label: (c) => ' ' + c.parsed.toFixed(2) + ' ' + {{ currency.symbol | json_encode() }} } }
+                    tooltip: { callbacks: { label: (c) => ' ' + (c.parsed / 100).toFixed(2) + ' ' + {{ currency.symbol | json_encode() }} } }
                   }
                 }
               })

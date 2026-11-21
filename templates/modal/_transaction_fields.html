@@ -16,7 +16,7 @@
   </div>
   <div>
     <label class="label">Montant ({{ t.original_currency_symbol }}) *</label>
-    <input name="amount" type="number" step="0.01" value="{{ t.original_amount }}" class="input">
+    <input name="amount" type="number" step="0.01" value="{{ t.original_amount_cents | cents }}" class="input">
   </div>
   {% endif %}
   <div>

@@ -60,6 +60,28 @@ impl FromRef<AppState> for Key {
     }
 }
 
+/// Every template under `templates/`, compiled, with the app's custom filters (also used
+/// by the tests, which render the real templates).
+pub fn load_templates() -> tera::Result<Tera> {
+    let mut tera = Tera::new("templates/**/*.html")?;
+    // Custom filter: `{{ value | fixed2 }}` formats a float to exactly 2 decimal places
+    // (share percentages; amounts use `cents` below).
+    tera.register_filter("fixed2", |value: &tera::Value, _: &std::collections::HashMap<String, tera::Value>| {
+        match value.as_f64() {
+            Some(f) => Ok(tera::Value::String(format!("{:.2}", f))),
+            None => Err(tera::Error::msg("fixed2: expected a number")),
+        }
+    });
+    // `{{ amount_cents | cents }}`: integer cents → "12.34" (amounts never go through a float).
+    tera.register_filter("cents", |value: &tera::Value, _: &std::collections::HashMap<String, tera::Value>| {
+        match value.as_i64() {
+            Some(c) => Ok(tera::Value::String(currency::format_cents(c))),
+            None => Err(tera::Error::msg("cents: expected an integer amount in cents")),
+        }
+    });
+    Ok(tera)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Load .env first so LOG_PATH and RUST_LOG are available to Config
@@ -117,16 +139,8 @@ async fn main() -> anyhow::Result<()> {
     logs::start(&db, log_control.clone()).await;
 
     // ── Templates ─────────────────────────────────────────────────────────────
-    // `Tera::new` compiles all templates from the glob at startup — a parse error here
-    // crashes the server immediately rather than at render time.
-    let mut tera = Tera::new("templates/**/*.html")?;
-    // Custom filter: `{{ value | fixed2 }}` formats a float to exactly 2 decimal places.
-    tera.register_filter("fixed2", |value: &tera::Value, _: &std::collections::HashMap<String, tera::Value>| {
-        match value.as_f64() {
-            Some(f) => Ok(tera::Value::String(format!("{:.2}", f))),
-            None => Err(tera::Error::msg("fixed2: expected a number")),
-        }
-    });
+    // A parse error here crashes the server immediately rather than at render time.
+    let tera = load_templates()?;
     tracing::info!("Templates loaded");
 
     let state = AppState {

@@ -11,10 +11,6 @@ use std::collections::HashMap;
 use crate::{db::DbPool, error::AppResult, models::{Currency, UserPairBalance}, AppState};
 use super::base_context;
 
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-
 /// The default currency (every amount on the home page is in it) and how many complete
 /// transactions are still in another one — rows from before conversions existed; saving
 /// the preferences converts them (`transactions::change_default_currency`).
@@ -54,8 +50,8 @@ async fn home_currency(db: &DbPool) -> AppResult<(i64, HomeCurrency)> {
 ///   The net for the pair (A, B) is: sum of A's portions for B  −  sum of B's portions for A.
 ///   If the net is positive, A owes B; if negative, B owes A.
 async fn compute_balances(db: &DbPool, currency_id: i64) -> AppResult<Vec<UserPairBalance>> {
-    // Amounts are converted to the default currency (`amount_cents`, see currency.rs);
-    // summed in cents, shown in currency units.
+    // Amounts are converted to the default currency (`amount_cents`, see currency.rs) and
+    // summed in cents; each participant's portion is rounded to the cent.
     // Query 1: all complete transactions — owner pays/receives the full amount.
     let owner_rows: Vec<(i64, i64, i64)> = sqlx::query_as(
         r#"
@@ -97,31 +93,29 @@ async fn compute_balances(db: &DbPool, currency_id: i64) -> AppResult<Vec<UserPa
 
     // Per-owner totals: the full transaction amounts (not share-weighted).
     // Key: (owner_id, currency_id)
-    let mut total_debit:  HashMap<(i64, i64), f64> = HashMap::new();
-    let mut total_credit: HashMap<(i64, i64), f64> = HashMap::new();
+    let mut total_debit:  HashMap<(i64, i64), i64> = HashMap::new();
+    let mut total_credit: HashMap<(i64, i64), i64> = HashMap::new();
 
     for (owner_id, currency_id, cents) in &owner_rows {
-        let amount = &crate::currency::from_cents(*cents);
-        if *amount < 0.0 {
-            *total_debit.entry((*owner_id, *currency_id)).or_insert(0.0) += amount;
+        if *cents < 0 {
+            *total_debit.entry((*owner_id, *currency_id)).or_insert(0) += cents;
         } else {
-            *total_credit.entry((*owner_id, *currency_id)).or_insert(0.0) += amount;
+            *total_credit.entry((*owner_id, *currency_id)).or_insert(0) += cents;
         }
     }
 
     // Cross-user obligations: amount * share% that the non-owner participant owes the owner.
     // Negative portion = participant owes owner (expense); positive = owner owes participant (income).
     // Key: (owner_id, other_user_id, currency_id)
-    let mut debit_for_other:  HashMap<(i64, i64, i64), f64> = HashMap::new();
-    let mut credit_for_other: HashMap<(i64, i64, i64), f64> = HashMap::new();
+    let mut debit_for_other:  HashMap<(i64, i64, i64), i64> = HashMap::new();
+    let mut credit_for_other: HashMap<(i64, i64, i64), i64> = HashMap::new();
 
     for (owner_id, user_id, currency_id, cents, share) in &share_rows {
-        let amount = &crate::currency::from_cents(*cents);
-        let portion = amount * share / 100.0;
-        if *amount < 0.0 {
-            *debit_for_other.entry((*owner_id, *user_id, *currency_id)).or_insert(0.0) += portion;
+        let portion = crate::currency::portion(*cents, *share);
+        if *cents < 0 {
+            *debit_for_other.entry((*owner_id, *user_id, *currency_id)).or_insert(0) += portion;
         } else {
-            *credit_for_other.entry((*owner_id, *user_id, *currency_id)).or_insert(0.0) += portion;
+            *credit_for_other.entry((*owner_id, *user_id, *currency_id)).or_insert(0) += portion;
         }
     }
 
@@ -141,28 +135,28 @@ async fn compute_balances(db: &DbPool, currency_id: i64) -> AppResult<Vec<UserPa
             .collect();
 
         for cid in cids {
-            let u1_td  = total_debit .get(&(uid1, cid)).copied().unwrap_or(0.0);
-            let u1_tc  = total_credit.get(&(uid1, cid)).copied().unwrap_or(0.0);
+            let u1_td  = total_debit .get(&(uid1, cid)).copied().unwrap_or(0);
+            let u1_tc  = total_credit.get(&(uid1, cid)).copied().unwrap_or(0);
 
-            if u1_td.abs() < 0.005 && u1_tc < 0.005 { continue; }
+            if u1_td == 0 && u1_tc == 0 { continue; }
 
             let sym = currency_symbols.get(&cid).cloned().unwrap_or_default();
             result.push(UserPairBalance {
                 user1_name:             uname1.clone(),
-                user1_total_debit:      round2(u1_td),
-                user1_total_credit:     round2(u1_tc),
-                user1_debit_for_other:  0.0,
-                user1_credit_for_other: 0.0,
-                user1_total_for_other:  0.0,
+                user1_total_debit_cents:      u1_td,
+                user1_total_credit_cents:     u1_tc,
+                user1_debit_for_other_cents:  0,
+                user1_credit_for_other_cents: 0,
+                user1_total_for_other_cents:  0,
                 user2_name:             placeholder.clone(),
-                user2_total_debit:      0.0,
-                user2_total_credit:     0.0,
-                user2_debit_for_other:  0.0,
-                user2_credit_for_other: 0.0,
-                user2_total_for_other:  0.0,
+                user2_total_debit_cents:      0,
+                user2_total_credit_cents:     0,
+                user2_debit_for_other_cents:  0,
+                user2_credit_for_other_cents: 0,
+                user2_total_for_other_cents:  0,
                 debtor:     String::new(),
                 creditor:   String::new(),
-                net_amount: 0.0,
+                net_amount_cents: 0,
                 currency_symbol: sym,
             });
         }
@@ -182,53 +176,53 @@ async fn compute_balances(db: &DbPool, currency_id: i64) -> AppResult<Vec<UserPa
             }
 
             for cid in cids {
-                let u1_td  = total_debit .get(&(uid1, cid)).copied().unwrap_or(0.0);
-                let u1_tc  = total_credit.get(&(uid1, cid)).copied().unwrap_or(0.0);
+                let u1_td  = total_debit .get(&(uid1, cid)).copied().unwrap_or(0);
+                let u1_tc  = total_credit.get(&(uid1, cid)).copied().unwrap_or(0);
                 // u1_dfo = sum of (uid1 owns, uid2 is participant) expense portions
-                let u1_dfo = debit_for_other .get(&(uid1, uid2, cid)).copied().unwrap_or(0.0);
-                let u1_cfo = credit_for_other.get(&(uid1, uid2, cid)).copied().unwrap_or(0.0);
+                let u1_dfo = debit_for_other .get(&(uid1, uid2, cid)).copied().unwrap_or(0);
+                let u1_cfo = credit_for_other.get(&(uid1, uid2, cid)).copied().unwrap_or(0);
                 let u1_tfo = u1_dfo + u1_cfo;
 
-                let u2_td  = total_debit .get(&(uid2, cid)).copied().unwrap_or(0.0);
-                let u2_tc  = total_credit.get(&(uid2, cid)).copied().unwrap_or(0.0);
+                let u2_td  = total_debit .get(&(uid2, cid)).copied().unwrap_or(0);
+                let u2_tc  = total_credit.get(&(uid2, cid)).copied().unwrap_or(0);
                 // u2_dfo = sum of (uid2 owns, uid1 is participant) expense portions
-                let u2_dfo = debit_for_other .get(&(uid2, uid1, cid)).copied().unwrap_or(0.0);
-                let u2_cfo = credit_for_other.get(&(uid2, uid1, cid)).copied().unwrap_or(0.0);
+                let u2_dfo = debit_for_other .get(&(uid2, uid1, cid)).copied().unwrap_or(0);
+                let u2_cfo = credit_for_other.get(&(uid2, uid1, cid)).copied().unwrap_or(0);
                 let u2_tfo = u2_dfo + u2_cfo;
 
-                if u1_td.abs() < 0.005 && u1_tc < 0.005 && u2_td.abs() < 0.005 && u2_tc < 0.005 {
+                if u1_td == 0 && u1_tc == 0 && u2_td == 0 && u2_tc == 0 {
                     continue;
                 }
 
                 // net > 0 means uid1 owes uid2; net < 0 means uid2 owes uid1.
                 let net = u1_tfo - u2_tfo;
-                let (debtor, creditor, net_amount) = if net > 0.005 {
+                let (debtor, creditor, net_amount) = if net > 0 {
                     (user_names.get(&uid1).cloned().unwrap_or_default(),
                      user_names.get(&uid2).cloned().unwrap_or_default(), net)
-                } else if net < -0.005 {
+                } else if net < 0 {
                     (user_names.get(&uid2).cloned().unwrap_or_default(),
                      user_names.get(&uid1).cloned().unwrap_or_default(), -net)
                 } else {
-                    (String::new(), String::new(), 0.0)
+                    (String::new(), String::new(), 0)
                 };
 
                 let sym = currency_symbols.get(&cid).cloned().unwrap_or_default();
                 result.push(UserPairBalance {
                     user1_name:             user_names.get(&uid1).cloned().unwrap_or_default(),
-                    user1_total_debit:      round2(u1_td),
-                    user1_total_credit:     round2(u1_tc),
-                    user1_debit_for_other:  round2(u1_dfo),
-                    user1_credit_for_other: round2(u1_cfo),
-                    user1_total_for_other:  round2(u1_tfo),
+                    user1_total_debit_cents:      u1_td,
+                    user1_total_credit_cents:     u1_tc,
+                    user1_debit_for_other_cents:  u1_dfo,
+                    user1_credit_for_other_cents: u1_cfo,
+                    user1_total_for_other_cents:  u1_tfo,
                     user2_name:             user_names.get(&uid2).cloned().unwrap_or_default(),
-                    user2_total_debit:      round2(u2_td),
-                    user2_total_credit:     round2(u2_tc),
-                    user2_debit_for_other:  round2(u2_dfo),
-                    user2_credit_for_other: round2(u2_cfo),
-                    user2_total_for_other:  round2(u2_tfo),
+                    user2_total_debit_cents:      u2_td,
+                    user2_total_credit_cents:     u2_tc,
+                    user2_debit_for_other_cents:  u2_dfo,
+                    user2_credit_for_other_cents: u2_cfo,
+                    user2_total_for_other_cents:  u2_tfo,
                     debtor,
                     creditor,
-                    net_amount: round2(net_amount),
+                    net_amount_cents: net_amount,
                     currency_symbol: sym,
                 });
             }
@@ -239,11 +233,11 @@ async fn compute_balances(db: &DbPool, currency_id: i64) -> AppResult<Vec<UserPa
 
 /// Compute the top-10 spending categories (by absolute amount) across all complete
 /// transactions in the default currency. Only spending (negative amounts) counts: income
-/// and refunds are left out. Returns parallel `(labels, totals)` vectors for Chart.js.
-async fn compute_chart_data(db: &DbPool, currency_id: i64) -> AppResult<(Vec<String>, Vec<f64>)> {
-    let by_category: Vec<(Option<String>, Option<f64>)> = sqlx::query_as(
+/// and refunds are left out. Returns parallel `(labels, totals in cents)` vectors for Chart.js.
+async fn compute_chart_data(db: &DbPool, currency_id: i64) -> AppResult<(Vec<String>, Vec<i64>)> {
+    let by_category: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
         r#"
-        SELECT COALESCE(c.name, 'Non catégorisé') AS category, SUM(ABS(t.amount_cents)) / 100.0 AS total
+        SELECT COALESCE(c.name, 'Non catégorisé') AS category, SUM(ABS(t.amount_cents)) AS total
         FROM transactions t
         LEFT JOIN categories c ON t.category_id = c.id
         JOIN transaction_status s ON t.status_id = s.id
@@ -263,7 +257,7 @@ async fn compute_chart_data(db: &DbPool, currency_id: i64) -> AppResult<(Vec<Str
         .collect();
     let totals = by_category
         .iter()
-        .map(|(_, tot)| tot.unwrap_or(0.0))
+        .map(|(_, tot)| tot.unwrap_or(0))
         .collect();
     Ok((labels, totals))
 }
@@ -359,6 +353,11 @@ pub async fn get_chart_part(
 mod tests {
     use super::{compute_balances, compute_chart_data};
     use crate::test_support::*;
+    use axum::extract::State;
+
+    async fn body(html: crate::error::AppResult<axum::response::Html<String>>) -> String {
+        html.unwrap().0
+    }
 
     /// Alice pays 100 € shared 50/50, Bob pays 30 € entirely for Alice, Alice receives
     /// 20 € shared 50/50: Bob owes Alice 50 − 30 − 10 = 10 €.
@@ -384,10 +383,10 @@ mod tests {
         let balances = compute_balances(db, EUR).await.unwrap();
         assert_eq!(balances.len(), 1);
         let b = &balances[0];
-        assert_eq!((b.debtor.as_str(), b.creditor.as_str(), b.net_amount), ("Bob", "Alice", 10.0));
+        assert_eq!((b.debtor.as_str(), b.creditor.as_str(), b.net_amount_cents), ("Bob", "Alice", 1000));
         assert_eq!(b.currency_symbol, "€");
         // Alice: −100 paid, +20 received; Bob: −30 paid.
-        assert_eq!((b.user1_total_debit, b.user1_total_credit, b.user2_total_debit), (-100.0, 20.0, -30.0));
+        assert_eq!((b.user1_total_debit_cents, b.user1_total_credit_cents, b.user2_total_debit_cents), (-10000, 2000, -3000));
     }
 
     #[tokio::test]
@@ -402,7 +401,7 @@ mod tests {
         add_shares(db, b, &[(alice, 50.0), (bob, 50.0)]).await;
 
         let balances = compute_balances(db, EUR).await.unwrap();
-        assert_eq!(balances[0].net_amount, 0.0);
+        assert_eq!(balances[0].net_amount_cents, 0);
         assert_eq!(balances[0].debtor, "");
     }
 
@@ -420,6 +419,50 @@ mod tests {
 
         let (labels, totals) = compute_chart_data(db, EUR).await.unwrap();
         assert_eq!(labels, vec!["Alimentation".to_string()]);
-        assert_eq!(totals, vec![20.0]);
+        assert_eq!(totals, vec![2000]);
+    }
+
+    /// Every portion is rounded to the cent: 10.01 € shared 50/50 → Bob owes 5.01 € (half
+    /// a cent rounds away from zero); 100 € split 33.33 / 33.33 / 33.34 → 33.33 € each.
+    #[tokio::test]
+    async fn portions_are_rounded_to_the_cent() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let alice = add_user(db, "Alice").await;
+        let bob = add_user(db, "Bob").await;
+        let carol = add_user(db, "Carol").await;
+        let coffee = add_transaction(db, NewTransaction::complete(alice, "2026-01-05", -1001, EUR)).await;
+        add_shares(db, coffee, &[(alice, 50.0), (bob, 50.0)]).await;
+        let dinner = add_transaction(db, NewTransaction::complete(carol, "2026-01-06", -10000, EUR)).await;
+        add_shares(db, dinner, &[(alice, 33.33), (bob, 33.33), (carol, 33.34)]).await;
+
+        let balances = compute_balances(db, EUR).await.unwrap();
+        let owed = |debtor: &str, creditor: &str| {
+            balances.iter().find(|b| b.debtor == debtor && b.creditor == creditor).map(|b| b.net_amount_cents)
+        };
+        assert_eq!(owed("Bob", "Alice"), Some(501));
+        assert_eq!(owed("Alice", "Carol"), Some(3333));
+        assert_eq!(owed("Bob", "Carol"), Some(3333));
+    }
+
+    /// The balances card and the chart show the cents as decimals.
+    #[tokio::test]
+    async fn home_shows_amounts_as_decimals() {
+        let app = test_app_with_templates().await;
+        let db = &app.state.db;
+        let alice = add_user(db, "Alice").await;
+        let bob = add_user(db, "Bob").await;
+        let t = add_transaction(db, NewTransaction::complete(alice, "2026-01-05", -1001, EUR)).await;
+        add_shares(db, t, &[(alice, 50.0), (bob, 50.0)]).await;
+        let jar = || jar_for(&app.state, alice);
+
+        let html = body(super::get_balances_partial(State(app.state.clone()), jar()).await).await;
+        assert!(html.contains("5.01 €"), "{html}");
+        assert!(html.contains("−10.01 €"), "{html}");
+
+        // Chart data stays in cents; the tooltip divides by 100.
+        let html = body(super::get_chart_part(State(app.state.clone()), jar()).await).await;
+        assert!(html.contains("[1001]"), "{html}");
+        assert!(html.contains("c.parsed / 100"), "{html}");
     }
 }
