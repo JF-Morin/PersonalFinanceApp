@@ -4,6 +4,10 @@
   (verify / set) into the shell's #modal-root; error messages after a redirect show
   in the shell's toast (`flash`, see auth.rs). New profiles can only be created here
   on first run (no user yet); after that, from the settings page.
+
+  With Authentik (OIDC) configured, `oidc` = { name, up }: while it's up its button is
+  shown, and the profiles only when `local_login` (OIDC_LOCAL_LOGIN=always); while it's
+  down, a notice and the profiles (the password login is the fallback).
 #}
 {% block title %}Connexion — Finance Perso{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/login.css">{% endblock %}
@@ -19,14 +23,34 @@
     </div>
     <h1 class="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">Finance Perso</h1>
     <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
-      {% if users %}Sélectionnez votre profil{% else %}Bienvenue !{% endif %}
+      {% if not users %}Bienvenue !{% elif oidc and oidc.up and not local_login %}Connectez-vous pour continuer{% else %}Sélectionnez votre profil{% endif %}
     </p>
   </div>
 
   <!-- Main card -->
   <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-6">
 
-    {% if users %}
+    {% if users and oidc and oidc.up %}
+    <!-- ── Login through the identity provider (Authentik) ─── -->
+    <a href="/login/oidc" class="btn-full-indigo no-underline">
+      <i class="fas fa-shield-halved"></i> Se connecter avec {{ oidc.name }}
+    </a>
+    {% if local_login %}
+    <div class="flex items-center gap-3 my-5 text-xs text-gray-400 dark:text-slate-500">
+      <span class="flex-1 border-t border-gray-200 dark:border-slate-700"></span>
+      ou avec votre mot de passe
+      <span class="flex-1 border-t border-gray-200 dark:border-slate-700"></span>
+    </div>
+    {% endif %}
+    {% elif users and oidc %}
+    <!-- Provider configured but not answering: password login as the fallback -->
+    <p class="text-xs text-amber-600 dark:text-amber-400 mb-4 leading-relaxed">
+      <i class="fas fa-triangle-exclamation mr-1"></i>
+      {{ oidc.name }} ne répond pas : connexion par mot de passe.
+    </p>
+    {% endif %}
+
+    {% if users and local_login %}
     <!-- ── User selection list ──────────────────────────────── -->
     <div class="space-y-2">
       {% for user in users %}
@@ -91,7 +115,7 @@
       {% endfor %}
     </div>
 
-    {% else %}
+    {% elif not users %}
     <!-- ── First run: create first user ────────────────────── -->
     <p class="text-sm text-gray-600 dark:text-gray-300 mb-5 leading-relaxed">
       Aucun profil n'existe encore. Créez le vôtre pour commencer.

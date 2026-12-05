@@ -21,6 +21,9 @@ pub struct User {
     /// False once deactivated: can't log in, isn't offered as a participant; their data
     /// stays (migration 009).
     pub is_active: bool,
+    /// The user's id at the OIDC provider (Authentik) once linked (migration 012).
+    #[serde(skip)]
+    pub oidc_subject: Option<String>,
 }
 
 impl User {

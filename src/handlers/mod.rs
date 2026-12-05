@@ -9,6 +9,7 @@ pub mod auth;
 pub mod filters;
 pub mod home;
 pub mod imports;
+pub mod oidc;
 pub mod settings;
 pub mod transactions;
 

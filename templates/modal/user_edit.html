@@ -89,6 +89,31 @@
       </div>
     </div>
 
+    {% if oidc_name %}
+    <!-- Link to the identity provider (handlers/oidc.rs); linking happens at login -->
+    <div class="border-t border-gray-100 dark:border-slate-700 pt-4">
+      <p class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-slate-500 mb-3">
+        {{ oidc_name }}
+      </p>
+      {% if oidc_linked %}
+      <div class="flex items-center justify-between gap-3">
+        <span class="text-sm text-gray-600 dark:text-gray-300">
+          <i class="fas fa-circle-check text-emerald-500 mr-1"></i> Compte associé
+        </span>
+        <button type="button" class="btn-secondary btn-sm"
+                hx-post="/settings/users/{{ user.id }}/oidc-unlink" hx-swap="none">
+          <i class="fas fa-link-slash"></i> Dissocier
+        </button>
+      </div>
+      {% else %}
+      <p class="text-sm text-gray-500 dark:text-gray-400">
+        Non associé : choisissez « Se connecter avec {{ oidc_name }} » sur la page de connexion
+        pour associer votre compte.
+      </p>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Filled by the server on a validation error (HX-Retarget); hidden while empty -->
     <div id="edit-user-error"
          class="modal-error"></div>

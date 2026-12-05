@@ -1,0 +1,61 @@
+{% extends "layout/shell.html" %}
+{#
+  GET /login/oidc/link (handlers/oidc.rs): the account the user logged in with at the
+  identity provider (`account`) isn't linked to a profile yet. They choose their profile
+  among `candidates` (active, with a password, not linked) and confirm with its password —
+  once; afterwards the provider logs them in directly. Errors come back as `flash`.
+#}
+{% block title %}Associer votre compte — Finance Perso{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/login.css">{% endblock %}
+{% block body_attrs %}class="bg-gray-50 dark:bg-slate-900 min-h-screen flex items-center justify-center p-4 font-sans"{% endblock %}
+
+{% block body %}
+<div class="w-full max-w-sm">
+
+  <div class="text-center mb-8">
+    <div class="w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center mx-auto mb-4 shadow-lg">
+      <i class="fas fa-link text-2xl text-white"></i>
+    </div>
+    <h1 class="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">Associer votre compte</h1>
+    <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+      Connecté à {{ provider_name }} : <span class="font-semibold">{{ account }}</span>
+    </p>
+  </div>
+
+  <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-6">
+    {% if candidates %}
+    <p class="text-sm text-gray-600 dark:text-gray-300 mb-5 leading-relaxed">
+      Ce compte n'est associé à aucun profil. Choisissez le vôtre et entrez son mot de passe
+      actuel : c'est à faire une seule fois.
+    </p>
+    <form action="/login/oidc/link" method="POST" class="space-y-4">
+      <div>
+        <label class="lbl">Profil</label>
+        <select name="user_id" class="field" required>
+          {% for u in candidates %}
+          <option value="{{ u.id }}">{{ u.name }}{% if u.last_name %} {{ u.last_name }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="lbl">Mot de passe du profil</label>
+        <input type="password" name="password" required class="field" placeholder="••••••••"
+               autocomplete="current-password" autofocus>
+      </div>
+      <button type="submit" class="btn-full-indigo">
+        <i class="fas fa-link"></i> Associer et se connecter
+      </button>
+    </form>
+    {% else %}
+    <p class="text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+      Ce compte n'est associé à aucun profil, et aucun profil ne peut être associé (ils le
+      sont tous déjà, ou n'ont pas de mot de passe). Demandez à un utilisateur de créer votre
+      profil dans les Paramètres, puis reconnectez-vous.
+    </p>
+    {% endif %}
+    <a href="/login" class="block text-center text-xs text-gray-400 dark:text-slate-500 mt-5 hover:underline">
+      Retour à la connexion
+    </a>
+  </div>
+</div>
+{% endblock %}

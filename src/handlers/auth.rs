@@ -12,9 +12,14 @@
 /// without one (from before passwords were required) can't log in — its password must be
 /// set from the settings page. The only exception is a database where nobody has a
 /// password yet, so the app can't lock everyone out: then the first login sets it.
+///
+/// When Authentik (OIDC, `crate::oidc`) is configured, the login page shows its button and
+/// the password login becomes the fallback: offered while the provider is down (or with
+/// `OIDC_LOCAL_LOGIN=always`), see `local_login_allowed`. The OIDC routes are in
+/// `handlers::oidc`.
 use axum::{
     extract::{Path, Query, State},
-    response::{Html, IntoResponse, Redirect},
+    response::{Html, IntoResponse, Redirect, Response},
     Form,
 };
 use axum_extra::extract::cookie::{Cookie, SameSite, SignedCookieJar};
@@ -83,10 +88,65 @@ pub async fn get_login(
 
 /// True when no profile has a password yet — the only case where logging in to a
 /// password-less profile (and setting its password) is allowed.
-async fn nobody_has_password(db: &crate::db::DbPool) -> AppResult<bool> {
+pub(super) async fn nobody_has_password(db: &crate::db::DbPool) -> AppResult<bool> {
     Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL)")
         .fetch_one(db)
         .await?)
+}
+
+/// Login through the OIDC provider, as the login page sees it.
+#[derive(Serialize)]
+struct OidcView {
+    /// "Authentik" (`OIDC_PROVIDER_NAME`).
+    name: String,
+    /// The provider answered: its button is shown.
+    up: bool,
+}
+
+/// `None` when OIDC isn't configured; otherwise whether the provider answers right now.
+async fn oidc_view(state: &AppState) -> Option<OidcView> {
+    let oidc = state.oidc.as_ref()?;
+    Some(OidcView {
+        name: oidc.config.provider_name.clone(),
+        up: oidc.discover().await.is_some(),
+    })
+}
+
+/// True when the password login may be used: always without OIDC; with OIDC, while the
+/// provider is down or with `OIDC_LOCAL_LOGIN=always`. Also while nobody has a password
+/// yet (first run): the first profiles must be able to log in to be linked at all.
+pub(super) async fn local_login_allowed(state: &AppState) -> AppResult<bool> {
+    let Some(oidc) = state.oidc.as_ref() else { return Ok(true) };
+    if oidc.config.local_login == crate::oidc::LocalLogin::Always || nobody_has_password(&state.db).await? {
+        return Ok(true);
+    }
+    Ok(oidc.discover().await.is_none())
+}
+
+/// True when `password` matches the Argon2 hash `stored`.
+pub(super) fn password_matches(stored: &str, password: &str) -> bool {
+    PasswordHash::new(stored)
+        .map(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+        .unwrap_or(false)
+}
+
+/// Log `user_id` in: record the login time, set the signed session cookie and go home.
+pub(super) async fn start_session(state: &AppState, jar: SignedCookieJar, user_id: i64) -> AppResult<Response> {
+    sqlx::query("UPDATE users SET last_login = datetime('now') WHERE id = ?")
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+
+    // `http_only` prevents JavaScript from reading the cookie — a small XSS mitigation.
+    // Signed by the SignedCookieJar (see AppState::cookie_key). SameSite=Lax keeps other
+    // websites from sending requests with it (CSRF).
+    let cookie = Cookie::build(("user_id", user_id.to_string()))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .build();
+    tracing::info!(user_id = %user_id, "User logged in");
+    Ok((jar.add(cookie), Redirect::to("/")).into_response())
 }
 
 /// Build and render the login page template with the list of users and banks.
@@ -116,6 +176,10 @@ async fn render_login_page(state: &crate::AppState, query: &LoginQuery) -> AppRe
         .unwrap_or_else(|_| "light".to_string());
 
     let mut ctx = tera::Context::new();
+    ctx.insert("oidc", &oidc_view(state).await);
+    // Profiles (password login) are listed only when it's allowed; first run (no user)
+    // always shows the creation form.
+    ctx.insert("local_login", &local_login_allowed(state).await?);
     ctx.insert("users", &user_views);
     ctx.insert("can_set_password", &nobody_has_password(&state.db).await?);
     ctx.insert("banks", &banks);
@@ -125,6 +189,12 @@ async fn render_login_page(state: &crate::AppState, query: &LoginQuery) -> AppRe
         Some("Ce profil n'existe pas ou a été désactivé.")
     } else if query.error.as_deref() == Some("nopassword") {
         Some("Ce profil n'a pas de mot de passe et ne peut pas se connecter. Contactez l'administrateur.")
+    } else if query.error.as_deref() == Some("oidc") {
+        Some("La connexion avec le fournisseur d'identité a échoué. Réessayez.")
+    } else if query.error.as_deref() == Some("oidc_down") {
+        Some("Le fournisseur d'identité ne répond pas : utilisez votre mot de passe.")
+    } else if query.error.as_deref() == Some("local_disabled") {
+        Some("La connexion par mot de passe n'est possible que si le fournisseur d'identité ne répond pas.")
     } else if query.error.is_some() {
         Some("Mot de passe incorrect. Réessayez.")
     } else if query.user_error.as_deref() == Some("empty") {
@@ -164,6 +234,9 @@ pub async fn get_login_modal(
         last_name: u.last_name,
         has_password: u.password_hash.is_some(),
     };
+    if !local_login_allowed(&state).await? {
+        return Err(AppError::Other("Connectez-vous avec le fournisseur d'identité.".into()));
+    }
     if !user.has_password && !nobody_has_password(&state.db).await? {
         return Err(AppError::Other("Ce profil n'a pas de mot de passe.".into()));
     }
@@ -188,6 +261,12 @@ pub async fn post_login(
     jar: SignedCookieJar,
     Form(form): Form<LoginForm>,
 ) -> AppResult<impl IntoResponse> {
+    // With Authentik up (and OIDC_LOCAL_LOGIN=fallback), the password login is closed —
+    // checked here too, not only by hiding the profiles.
+    if !local_login_allowed(&state).await? {
+        tracing::warn!(user_id = %form.user_id, "Password login refused: OIDC provider is up");
+        return Ok(Redirect::to("/login?error=local_disabled").into_response());
+    }
     // A deactivated user can't log in (same answer as an unknown profile).
     let Some(user) = sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ? AND is_active = 1")
         .bind(form.user_id)
@@ -226,30 +305,13 @@ pub async fn post_login(
         if submitted.is_empty() {
             return Ok(Redirect::to("/login?error=1").into_response());
         }
-        let stored = user.password_hash.as_ref().unwrap();
-        let parsed = PasswordHash::new(stored).map_err(|e| AppError::Other(e.to_string()))?;
-        if Argon2::default().verify_password(submitted.as_bytes(), &parsed).is_err() {
+        if !password_matches(user.password_hash.as_deref().unwrap_or_default(), submitted) {
             tracing::warn!(user_id = %form.user_id, "Failed login attempt");
             return Ok(Redirect::to("/login?error=1").into_response());
         }
     }
 
-    // Record the login timestamp and set the session cookie.
-    sqlx::query("UPDATE users SET last_login = datetime('now') WHERE id = ?")
-        .bind(form.user_id)
-        .execute(&state.db)
-        .await?;
-
-    // `http_only` prevents JavaScript from reading the cookie — a small XSS mitigation.
-    // Signed by the SignedCookieJar (see AppState::cookie_key). SameSite=Lax keeps other
-    // websites from sending requests with it (CSRF).
-    let cookie = Cookie::build(("user_id", form.user_id.to_string()))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .build();
-    tracing::info!(user_id = %form.user_id, "User logged in");
-    Ok((jar.add(cookie), Redirect::to("/")).into_response())
+    start_session(&state, jar, form.user_id).await
 }
 
 /// POST /logout — clear the session cookie and redirect to login.

@@ -22,6 +22,7 @@ mod error;
 mod handlers;
 mod logs;
 mod models;
+mod oidc;
 mod parsers;
 mod sse;
 #[cfg(test)]
@@ -51,6 +52,9 @@ pub struct AppState {
     pub uploads: Arc<handlers::imports::PendingUploads>,
     /// Live log level and log retention (admin settings, `logs.rs`).
     pub logs: Arc<logs::LogControl>,
+    /// Login through Authentik (OIDC), when configured (`oidc.rs`); the password login is
+    /// the fallback.
+    pub oidc: Option<Arc<oidc::Oidc>>,
 }
 
 /// Lets the `SignedCookieJar` extractor find the signing key in the app state.
@@ -152,7 +156,12 @@ async fn main() -> anyhow::Result<()> {
         cookie_key: Key::from(&<sha2::Sha512 as sha2::Digest>::digest(config.cookie_secret.as_bytes())),
         uploads: Arc::new(handlers::imports::PendingUploads::default()),
         logs: log_control,
+        oidc: config.oidc.clone().map(|c| Arc::new(oidc::Oidc::new(c))),
     };
+    match &state.oidc {
+        Some(o) => tracing::info!(issuer = %o.config.issuer_url, local_login = ?o.config.local_login, "OIDC login enabled"),
+        None => tracing::info!("OIDC login disabled (OIDC_ISSUER_URL not set): password login only"),
+    }
 
     // ── Router ─────────────────────────────────────────────────────────────────
     let app = Router::new()
@@ -160,6 +169,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/login",  get(handlers::auth::get_login).post(handlers::auth::post_login))
         .route("/login/users/:id", get(handlers::auth::get_login_modal))
         .route("/logout", post(handlers::auth::post_logout))
+        .route("/login/oidc",          get(handlers::oidc::get_start))
+        .route("/login/oidc/callback", get(handlers::oidc::get_callback))
+        .route("/login/oidc/link",     get(handlers::oidc::get_link).post(handlers::oidc::post_link))
         // ── Home page (balances, chart, stats) ────────────────────────────────
         .route("/",                        get(handlers::home::get_home))
         .route("/home/balances",           get(handlers::home::get_balances_partial))
@@ -181,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/settings/users/:id/delete", get(handlers::settings::get_delete_user_modal))
         .route("/settings/users/:id/deactivate", post(handlers::settings::post_deactivate_user))
         .route("/settings/users/:id/reactivate", post(handlers::settings::post_reactivate_user))
+        .route("/settings/users/:id/oidc-unlink", post(handlers::oidc::post_unlink))
         .route("/settings/users/:id/edit", get(handlers::settings::get_edit_user_modal)
                                           .post(handlers::settings::post_edit_user))
         // ── Transactions ──────────────────────────────────────────────────────

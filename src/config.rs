@@ -23,6 +23,8 @@ pub struct Config {
     pub backup_keep: usize,
     /// Hours between automatic backups while the app runs (0 = only at startup).
     pub backup_interval_hours: u64,
+    /// Login through an OpenID Connect provider (Authentik); `None` = password login only.
+    pub oidc: Option<crate::oidc::OidcConfig>,
 }
 
 impl Config {
@@ -49,6 +51,7 @@ impl Config {
             backup_interval_hours: env::var("BACKUP_INTERVAL_HOURS")
                 .unwrap_or_else(|_| "24".to_string())
                 .parse()?,
+            oidc: crate::oidc::OidcConfig::from_env()?,
         }
         .checked()?)
     }

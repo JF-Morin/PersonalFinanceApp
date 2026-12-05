@@ -604,6 +604,9 @@ pub async fn get_edit_user_modal(
     let mut ctx = tera::Context::new();
     ctx.insert("user", &user);
     ctx.insert("banks", &banks);
+    // Authentik link status (section shown only when OIDC is configured).
+    ctx.insert("oidc_name", &state.oidc.as_ref().map(|o| o.config.provider_name.clone()));
+    ctx.insert("oidc_linked", &u.oidc_subject.is_some());
     Ok(Html(state.tera.render("modal/user_edit.html", &ctx)?))
 }
 

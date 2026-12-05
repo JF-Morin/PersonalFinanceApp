@@ -199,4 +199,71 @@
     Required="false"
     Mask="false">personal_finance_app=info,tower_http=info</Config>
 
+  <!-- ── Login through Authentik (OIDC), optional — see authentik-setup.md ── -->
+  <Config
+    Name="Authentik issuer URL (OIDC_ISSUER_URL)"
+    Target="OIDC_ISSUER_URL"
+    Default=""
+    Mode=""
+    Description="Leave empty to use only the password login. Otherwise the provider's OpenID Configuration Issuer, e.g. https://auth.example.com/application/o/finance/"
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="false"></Config>
+
+  <Config
+    Name="Authentik client ID (OIDC_CLIENT_ID)"
+    Target="OIDC_CLIENT_ID"
+    Default=""
+    Mode=""
+    Description="Client ID of the Authentik OAuth2/OpenID provider."
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="false"></Config>
+
+  <Config
+    Name="Authentik client secret (OIDC_CLIENT_SECRET)"
+    Target="OIDC_CLIENT_SECRET"
+    Default=""
+    Mode=""
+    Description="Client secret of the Authentik OAuth2/OpenID provider."
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="true"></Config>
+
+  <Config
+    Name="Authentik redirect URL (OIDC_REDIRECT_URL)"
+    Target="OIDC_REDIRECT_URL"
+    Default=""
+    Mode=""
+    Description="This app's callback as the browser reaches it, e.g. https://finance.example.com/login/oidc/callback — must match the provider's redirect URI exactly."
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="false"></Config>
+
+  <Config
+    Name="Password login (OIDC_LOCAL_LOGIN)"
+    Target="OIDC_LOCAL_LOGIN"
+    Default="fallback"
+    Mode=""
+    Description="fallback = password login only while Authentik doesn't answer; always = both, always."
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="false">fallback</Config>
+
+  <Config
+    Name="Login button name (OIDC_PROVIDER_NAME)"
+    Target="OIDC_PROVIDER_NAME"
+    Default="Authentik"
+    Mode=""
+    Description="Shown on the login button: Se connecter avec ..."
+    Type="Variable"
+    Display="advanced"
+    Required="false"
+    Mask="false">Authentik</Config>
+
 </Container>

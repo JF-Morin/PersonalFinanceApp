@@ -53,6 +53,7 @@ pub async fn test_app() -> TestApp {
         backup_dir: dir.path().join("backups").display().to_string(),
         backup_keep: 1,
         backup_interval_hours: 0,
+        oidc: None,
     };
     // A filter handle nobody reloads (the layer isn't installed).
     let (_layer, reload) = tracing_subscriber::reload::Layer::new(tracing_subscriber::EnvFilter::new("off"));
@@ -64,6 +65,7 @@ pub async fn test_app() -> TestApp {
         events: Arc::new(crate::sse::EventBus::new()),
         cookie_key: Key::from(&[7u8; 64]),
         uploads: Arc::new(crate::handlers::imports::PendingUploads::default()),
+        oidc: None,
     };
     TestApp { state, dir }
 }
